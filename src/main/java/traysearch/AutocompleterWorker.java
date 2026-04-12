@@ -17,7 +17,6 @@ import javax.swing.SwingWorker;
 import traysearch.calc.CalculatorAutocompleter;
 import traysearch.file.FileAutocompleter;
 import traysearch.file.FileShortcutsAutocompleter;
-import traysearch.geomni.GeomniAutocompleter;
 import traysearch.rsrc.Resources;
 import traysearch.text.CopyTextAutocompleter;
 import traysearch.text.HelpAutocompleter;
@@ -43,7 +42,6 @@ public class AutocompleterWorker extends SwingWorker<Void, Suggestion> implement
     final static public WikiSearchAutocompleter    wikiSearchAutocompleter    = new WikiSearchAutocompleter();
     final static public CopyTextAutocompleter      copyTextAutocompleter      = new CopyTextAutocompleter();
     final static public HelpAutocompleter          helpAutocompleter          = new HelpAutocompleter();
-    final static public GeomniAutocompleter        geomniAutocompleter        = new GeomniAutocompleter();
     final static public ExitAutocompleter          exitAutocompleter          = new ExitAutocompleter();
 
     private static Map<String, AutocompleterInterface> autocompletersByPrefix;
@@ -66,7 +64,6 @@ public class AutocompleterWorker extends SwingWorker<Void, Suggestion> implement
                     AutocompleterWorker.wikiSearchAutocompleter,
                     AutocompleterWorker.copyTextAutocompleter,
                     AutocompleterWorker.helpAutocompleter,
-                    AutocompleterWorker.geomniAutocompleter,
                     AutocompleterWorker.exitAutocompleter
                 };
 

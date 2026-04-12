@@ -402,11 +402,11 @@ public class FileAutocompleter implements AutocompleterInterface
     public static String simplifyKeyName(String key)
     {
         return key.toLowerCase()
-                .replaceAll("[áàâ]", "a")
-                .replaceAll("[éèê]", "e")
-                .replaceAll("[íìî]", "i")
-                .replaceAll("[óòô]", "o")
-                .replaceAll("[úùû]", "u")
+                .replaceAll("[Ã¡Ã Ã¢]", "a")
+                .replaceAll("[Ã©Ã¨Ãª]", "e")
+                .replaceAll("[Ã­Ã¬Ã®]", "i")
+                .replaceAll("[Ã³Ã²Ã´]", "o")
+                .replaceAll("[ÃºÃ¹Ã»]", "u")
                 .replaceAll("/+$", "")
                 .replaceAll("\\+$", "");
     }
