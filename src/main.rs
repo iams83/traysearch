@@ -5,6 +5,7 @@ mod calc;
 mod config;
 mod history;
 mod i18n;
+mod markdown_rtf;
 mod suggestion;
 mod win32;
 

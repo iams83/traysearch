@@ -1,40 +1,75 @@
 use crate::config::APP_VERSION;
-use crate::i18n::{quick_reference_text, tr, Msg};
+use crate::i18n::{quick_reference_markdown, tr, Msg};
+use crate::markdown_rtf::markdown_to_rtf;
 use crate::win32::icons::IconCache;
-use crate::win32::to_wide;
+use crate::win32::{from_wide, shell, to_wide};
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::Once;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleDC, CreateFontW, DeleteDC, DeleteObject, EndPaint,
-    SelectObject, COLOR_BTNFACE, COLOR_WINDOW, HBITMAP, HBRUSH, HFONT, PAINTSTRUCT, SRCCOPY,
+    SelectObject, COLOR_BTNFACE, COLOR_WINDOW, HBITMAP, HBRUSH, PAINTSTRUCT, SRCCOPY,
 };
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, LoadLibraryW};
+use windows::Win32::UI::Controls::RichEdit::{
+    EDITSTREAM, EM_AUTOURLDETECT, EM_GETTEXTRANGE, EM_SETEVENTMASK, EM_STREAMIN, ENM_LINK,
+    EN_LINK, ENLINK, MSFTEDIT_CLASS, SF_RTF, TEXTRANGEW,
+};
+use windows::Win32::UI::Controls::{EM_SETSEL, NMHDR};
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus, VK_ESCAPE, VK_RETURN};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     GetClientRect, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, LoadCursorW, MoveWindow,
     RegisterClassExW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, ShowWindow,
-    TranslateMessage, BS_DEFPUSHBUTTON, CS_HREDRAW, CS_VREDRAW,
-    ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, GWLP_USERDATA, GWLP_WNDPROC, HICON, HMENU,
-    IDC_ARROW, MSG, SM_CXSCREEN, SM_CYSCREEN, SW_RESTORE, SW_SHOW, WINDOW_STYLE, WM_CLOSE,
-    WM_COMMAND, WM_DESTROY, WM_KEYDOWN, WM_PAINT, WM_SETFONT, WM_SIZE, WNDCLASSEXW, WNDPROC,
-    WS_CAPTION, WS_CHILD, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, WS_HSCROLL, WS_OVERLAPPEDWINDOW,
-    WS_POPUP, WS_SYSMENU, WS_VISIBLE, WS_VSCROLL,
+    TranslateMessage, BS_DEFPUSHBUTTON, CS_HREDRAW, CS_VREDRAW, ES_AUTOVSCROLL, ES_MULTILINE,
+    ES_READONLY, GWLP_USERDATA, GWLP_WNDPROC, HICON, HMENU, IDC_ARROW, MSG, SM_CXSCREEN,
+    SM_CYSCREEN, SW_RESTORE, SW_SHOW, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_KEYDOWN,
+    WM_LBUTTONUP, WM_NOTIFY, WM_PAINT, WM_SETFONT, WM_SIZE, WNDCLASSEXW, WNDPROC, WS_CAPTION,
+    WS_CHILD, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU,
+    WS_VISIBLE, WS_VSCROLL,
 };
 
 const HELP_CLASS: &str = "TraySearchHelpWindowClass";
 const ABOUT_CLASS: &str = "TraySearchAboutDialogClass";
+const HELP_PADDING: i32 = 14;
 
 static HELP_REGISTER: Once = Once::new();
+static RICHEDIT_LOAD: Once = Once::new();
 static ABOUT_REGISTER: Once = Once::new();
 static ACTIVE_HELP_HWND: AtomicIsize = AtomicIsize::new(0);
 static ORIG_HELP_EDIT_PROC: AtomicIsize = AtomicIsize::new(0);
 
 struct HelpWindowState {
     edit_hwnd: HWND,
-    font: HFONT,
+}
+
+struct RtfStreamCookie<'a> {
+    bytes: &'a [u8],
+    offset: usize,
+}
+
+unsafe extern "system" fn rtf_stream_callback(
+    dw_cookie: usize,
+    pb_buff: *mut u8,
+    cb: i32,
+    pcb: *mut i32,
+) -> u32 {
+    let cookie = &mut *(dw_cookie as *mut RtfStreamCookie<'_>);
+    let remaining = cookie.bytes.len().saturating_sub(cookie.offset);
+    let to_copy = remaining.min(cb.max(0) as usize);
+    if to_copy > 0 {
+        std::ptr::copy_nonoverlapping(
+            cookie.bytes.as_ptr().add(cookie.offset),
+            pb_buff,
+            to_copy,
+        );
+        cookie.offset += to_copy;
+    }
+    if !pcb.is_null() {
+        *pcb = to_copy as i32;
+    }
+    0
 }
 
 pub fn open_help_window(app_icon: HICON) {
@@ -47,6 +82,14 @@ pub fn open_help_window(app_icon: HICON) {
         }
         return;
     }
+
+    // Load native Windows RichEdit 4.1 (msftedit.dll)
+    RICHEDIT_LOAD.call_once(|| {
+        let dll = to_wide("msftedit.dll");
+        unsafe {
+            let _ = LoadLibraryW(PCWSTR(dll.as_ptr()));
+        }
+    });
 
     let Ok(hinst) = (unsafe { GetModuleHandleW(None) }) else {
         return;
@@ -68,8 +111,8 @@ pub fn open_help_window(app_icon: HICON) {
         let _ = RegisterClassExW(&wc);
     });
 
-    let width = 860;
-    let height = 500;
+    let width = 880;
+    let height = 560;
     let x = (unsafe { GetSystemMetrics(SM_CXSCREEN) } - width) / 2;
     let y = (unsafe { GetSystemMetrics(SM_CYSCREEN) } - height) / 2;
 
@@ -93,10 +136,6 @@ pub fn open_help_window(app_icon: HICON) {
         return;
     };
 
-    let text_crlf = quick_reference_text().replace("\r\n", "\n").replace('\n', "\r\n");
-    let w_edit_cls = to_wide("EDIT");
-    let w_text = to_wide(&text_crlf);
-
     let mut rc = RECT::default();
     unsafe {
         let _ = GetClientRect(hwnd, &mut rc);
@@ -105,17 +144,16 @@ pub fn open_help_window(app_icon: HICON) {
     let edit_hwnd = unsafe {
         CreateWindowExW(
             Default::default(),
-            PCWSTR(w_edit_cls.as_ptr()),
-            PCWSTR(w_text.as_ptr()),
+            MSFTEDIT_CLASS,
+            PCWSTR::null(),
             WS_CHILD
                 | WS_VISIBLE
                 | WS_VSCROLL
-                | WS_HSCROLL
                 | WINDOW_STYLE((ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32),
-            8,
-            8,
-            (rc.right - rc.left - 16).max(100),
-            (rc.bottom - rc.top - 16).max(100),
+            HELP_PADDING,
+            HELP_PADDING,
+            (rc.right - rc.left - HELP_PADDING * 2).max(100),
+            (rc.bottom - rc.top - HELP_PADDING * 2).max(100),
             hwnd,
             None,
             hinst,
@@ -124,28 +162,30 @@ pub fn open_help_window(app_icon: HICON) {
         .unwrap_or_default()
     };
 
-    let face = to_wide("Consolas");
-    let font = unsafe {
-        CreateFontW(
-            -14,
-            0,
-            0,
-            0,
-            400,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            PCWSTR(face.as_ptr()),
-        )
+    let rtf = markdown_to_rtf(quick_reference_markdown());
+    let mut cookie = RtfStreamCookie {
+        bytes: rtf.as_bytes(),
+        offset: 0,
+    };
+    let mut stream = EDITSTREAM {
+        dwCookie: (&mut cookie as *mut RtfStreamCookie<'_>) as usize,
+        dwError: 0,
+        pfnCallback: Some(rtf_stream_callback),
     };
 
     unsafe {
-        SendMessageW(edit_hwnd, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
+        // Enable clickable URLs and stream rendered Markdown RTF into RichEdit
+        SendMessageW(edit_hwnd, EM_AUTOURLDETECT, WPARAM(1), LPARAM(0));
+        SendMessageW(edit_hwnd, EM_SETEVENTMASK, WPARAM(0), LPARAM(ENM_LINK as isize));
+        SendMessageW(
+            edit_hwnd,
+            EM_STREAMIN,
+            WPARAM(SF_RTF as usize),
+            LPARAM((&mut stream as *mut EDITSTREAM) as isize),
+        );
+        // Ensure scroll starts at the very top with no selection
+        SendMessageW(edit_hwnd, EM_SETSEL, WPARAM(0), LPARAM(0));
+
         let prev = SetWindowLongPtrW(
             edit_hwnd,
             GWLP_WNDPROC,
@@ -154,7 +194,7 @@ pub fn open_help_window(app_icon: HICON) {
         ORIG_HELP_EDIT_PROC.store(prev, Ordering::SeqCst);
         SetWindowLongPtrW(edit_hwnd, GWLP_USERDATA, hwnd.0 as isize);
 
-        let state = Box::new(HelpWindowState { edit_hwnd, font });
+        let state = Box::new(HelpWindowState { edit_hwnd });
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
         ACTIVE_HELP_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
 
@@ -196,14 +236,43 @@ unsafe extern "system" fn help_wnd_proc(
                 let _ = GetClientRect(hwnd, &mut rc);
                 let _ = MoveWindow(
                     (*ptr).edit_hwnd,
-                    8,
-                    8,
-                    (rc.right - rc.left - 16).max(50),
-                    (rc.bottom - rc.top - 16).max(50),
+                    HELP_PADDING,
+                    HELP_PADDING,
+                    (rc.right - rc.left - HELP_PADDING * 2).max(50),
+                    (rc.bottom - rc.top - HELP_PADDING * 2).max(50),
                     true,
                 );
             }
             return LRESULT(0);
+        }
+        WM_NOTIFY => {
+            if !ptr.is_null() {
+                let nmhdr = &*(lparam.0 as *const NMHDR);
+                if nmhdr.code == EN_LINK {
+                    let enlink = &*(lparam.0 as *const ENLINK);
+                    if enlink.msg == WM_LBUTTONUP {
+                        let len = (enlink.chrg.cpMax - enlink.chrg.cpMin).max(0) as usize;
+                        if len > 0 && len < 2048 {
+                            let mut buf = vec![0u16; len + 1];
+                            let mut trng = TEXTRANGEW {
+                                chrg: enlink.chrg,
+                                lpstrText: windows::core::PWSTR(buf.as_mut_ptr()),
+                            };
+                            SendMessageW(
+                                (*ptr).edit_hwnd,
+                                EM_GETTEXTRANGE,
+                                WPARAM(0),
+                                LPARAM((&mut trng as *mut TEXTRANGEW) as isize),
+                            );
+                            let url = from_wide(&buf);
+                            if !url.is_empty() {
+                                shell::browse_url(hwnd, &url);
+                            }
+                        }
+                    }
+                    return LRESULT(0);
+                }
+            }
         }
         WM_KEYDOWN => {
             if wparam.0 == VK_ESCAPE.0 as usize {
@@ -214,8 +283,7 @@ unsafe extern "system" fn help_wnd_proc(
         WM_DESTROY => {
             ACTIVE_HELP_HWND.store(0, Ordering::SeqCst);
             if !ptr.is_null() {
-                let state = Box::from_raw(ptr);
-                let _ = DeleteObject(state.font);
+                drop(Box::from_raw(ptr));
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             }
             return LRESULT(0);
